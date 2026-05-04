@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Salesforce deploy YAML · Gemini</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="hero">
+        <p class="eyebrow">CI helper</p>
+        <h1>Salesforce deployment YAML</h1>
+        <p class="lede">
+          Describe your pipeline; Google Gemini returns ready-to-save YAML. Download and place it in
+          your repo (for example <code>.github/workflows</code>).
+        </p>
+      </header>
+
+      <main class="layout">
+        <form id="form" class="card" novalidate>
+          <h2 class="card-title">Deployment details</h2>
+
+          <div class="field">
+            <label for="outputFolder">Target folder on your PC</label>
+            <input
+              id="outputFolder"
+              type="text"
+              placeholder="e.g. C:\myrepo\.github\workflows"
+              autocomplete="off"
+            />
+            <p class="field-hint">
+              The page cannot open this path by itself (browser security). After you generate YAML,
+              use <strong>Save into folder…</strong> and select this folder in the dialog, or
+              <strong>Save as…</strong> and browse to it. <strong>Copy path</strong> helps paste into
+              File Explorer’s address bar.
+            </p>
+            <button type="button" class="btn tertiary" id="btnCopyPath">
+              Copy folder path
+            </button>
+          </div>
+
+          <div class="field">
+            <label for="fileName">Download file name</label>
+            <input id="fileName" type="text" value="salesforce-deploy.yml" autocomplete="off" />
+          </div>
+
+          <div class="field">
+            <label for="ciKind">CI style</label>
+            <select id="ciKind">
+              <option value="github-actions">GitHub Actions</option>
+              <option value="azure-pipelines">Azure Pipelines</option>
+              <option value="gitlab-ci">GitLab CI</option>
+            </select>
+          </div>
+
+          <div class="row two">
+            <div class="field">
+              <label for="branch">Branch</label>
+              <input id="branch" type="text" value="main" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="sourceDir">Source dir</label>
+              <input id="sourceDir" type="text" value="force-app" autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="orgAlias">Org alias (CI)</label>
+            <input id="orgAlias" type="text" placeholder="prod" autocomplete="off" />
+          </div>
+
+          <div class="field">
+            <label for="testLevel">Test level</label>
+            <select id="testLevel">
+              <option value="RunLocalTests">RunLocalTests</option>
+              <option value="RunSpecifiedTests">RunSpecifiedTests</option>
+              <option value="NoTestRun">NoTestRun</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="extraNotes">Extra instructions for the model</label>
+            <textarea
+              id="extraNotes"
+              rows="3"
+              placeholder="Secrets names, Node version, manifest deploy, scratch org, etc."
+            ></textarea>
+          </div>
+
+          <h2 class="card-title spaced">Google Gemini</h2>
+
+          <div class="field">
+            <label for="apiBase">API base URL</label>
+            <input
+              id="apiBase"
+              type="url"
+              value="https://generativelanguage.googleapis.com/v1beta"
+              spellcheck="false"
+            />
+            <p class="field-hint">
+              Same as curl: <code>x-goog-api-key</code> (your <code>GEMINI_API_KEY</code>). Create a
+              key in
+              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener"
+                >Google AI Studio</a
+              >. Endpoint:
+              <code>…/v1beta/models/&lt;model&gt;:generateContent</code>. If something blocks the
+              request, serve this folder over HTTP (for example <code>npx serve .</code>).
+            </p>
+          </div>
+
+          <div class="field">
+            <label for="apiKey">Gemini API key</label>
+            <input id="apiKey" type="password" autocomplete="off" placeholder="AIza..." required />
+          </div>
+
+          <div class="field">
+            <label for="model">Model id</label>
+            <input id="model" type="text" value="gemini-3-flash-preview" spellcheck="false" />
+          </div>
+
+          <div class="actions actions-stack">
+            <button type="submit" class="btn primary" id="btnGenerate">Generate YAML</button>
+            <button type="button" class="btn secondary" id="btnSaveAs" disabled>
+              Save as…
+            </button>
+            <button type="button" class="btn secondary" id="btnSaveToFolder" disabled>
+              Save into folder…
+            </button>
+            <button type="button" class="btn secondary" id="btnDownload" disabled>
+              Download
+            </button>
+          </div>
+        </form>
+
+        <section class="card panel" aria-live="polite">
+          <div class="panel-head">
+            <h2 class="card-title">Preview</h2>
+            <span id="status" class="status muted"></span>
+          </div>
+          <pre id="preview" class="preview empty" tabindex="0">Generate to see YAML here.</pre>
+        </section>
+      </main>
+
+      <footer class="foot muted">
+        Keys stay in this tab only; requests go to Google’s Generative Language API (see base URL
+        above).
+      </footer>
+    </div>
+
+    <script src="app.js" defer></script>
+  </body>
+</html>
