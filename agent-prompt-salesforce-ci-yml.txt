@@ -1,0 +1,412 @@
+================================================================================
+COMMON AGENT PROMPT — Salesforce delta deploy (all major DevOps platforms)
+================================================================================
+Copy everything below the dashed line into a new chat.
+
+The user names ONE platform. You generate ONE pipeline file that matches that
+platform’s syntax AND the same logical flow as the SHARED PIPELINE LOGIC section.
+Use the REFERENCE for that platform only (do not mix Azure keys into GitHub YAML
+or vice versa). Never hardcode real SFDX auth URLs.
+
+--------------------------------------------------------------------------------
+You are helping set up Salesforce deployment automation in THIS workspace.
+
+GOAL (same behavior on every platform)
+  • Trigger on pushes to agreed branch names (no PR pipeline unless user asks).
+  • Full git history for delta: checkout / clone with full depth (fetch-depth: 0,
+    GIT_DEPTH: "0", fetchDepth: 0, or clone: depth: full — per platform).
+  • Node.js (e.g. 18.x) then: npm install -g @salesforce/cli and
+    echo y | sf plugins install sfdx-git-delta
+  • Pick the SFDX auth URL for the current branch (case/switch), then write it
+    to a file and run:
+      sf org login sfdx-url --sfdx-url-file authfile.txt --alias <alias> --set-default
+  • Delta: sf sgd source delta --to <source_commit> --from <target_commit>
+    --output-dir delta/ --source-dir <user path e.g. force-app/main/default>
+    --generate-delta
+  • Deploy: if destructiveChanges.xml exists use --post-destructive-changes;
+    else deploy package.xml only; if no package.xml, log “no changes”.
+  • Reference commit pattern unless user specifies otherwise: --to = HEAD,
+    --from = previous commit on the same build (e.g. parent of build SHA).
+
+INTERACTION (REQUIRED FIRST)
+  Short numbered questions; do not guess secrets.
+
+  0) Which platform? GitHub Actions | GitLab CI/CD | Azure Pipelines |
+     Bitbucket Pipelines | Other (Jenkins, CircleCI, etc. — emit YAML or
+     Jenkinsfile using the same shell steps as SHARED PIPELINE LOGIC).
+
+  1) Output path (suggest defaults):
+       GitHub:  .github/workflows/<name>.yml
+       GitLab:  .gitlab-ci.yml (or .gitlab-ci/<name>.yml if they use includes)
+       Azure:   azure-pipelines.yml (or path they want)
+       Bitbucket: bitbucket-pipelines.yml
+
+  2) Branch list to deploy from (e.g. Devqa, qa, uat, master)
+  3) Per-branch secret/variable NAMES for SFDX auth URLs and mapping
+     (branch name → which secret). Match naming in the platform reference.
+  4) Runner/image: default ubuntu-latest (Azure pool), ubuntu-latest (GHA),
+     appropriate Docker image (GitLab/Bitbucket).
+  5) Node version (default 18.x)
+  6) sgd --source-dir (default force-app/main/default)
+  7) Org alias (default sf-org); alternate delta --from/--to if not parent-of-SHA
+  8) Extras: environments, approvals, manual gates, job names
+
+FILESYSTEM RULES
+  • Create parent directories (e.g. .github/workflows) as needed.
+  • Output file = valid YAML only (no markdown code fences inside the file).
+  • One optional top YAML comment: purpose + platform + relative path.
+
+PLATFORM SYNTAX (use exactly one platform’s rules in the file you write)
+
+  GitHub Actions
+    • Workflow: on.push.branches, jobs.*.runs-on, steps with uses: actions/checkout
+      (fetch-depth: 0), actions/setup-node.
+    • Branch: github.ref_name or GITHUB_REF_NAME in bash.
+    • Secrets in steps: ${{ secrets.NAME }} — literal dollar + double braces.
+    • Pass secrets into bash via step env: mapping each secret to an env var,
+      then case on branch sets SF_AUTH_URL into $GITHUB_ENV for later steps.
+    • Do not break YAML: quote strings that contain special characters.
+
+  GitLab CI/CD
+    • Root file .gitlab-ci.yml (or included child file): stages, job(s), rules:
+      or only: limited to branch list.
+    • variables: GIT_DEPTH: "0" (or "fetch" strategy with depth 0 per GitLab
+      version docs the user targets).
+    • Branch: $CI_COMMIT_BRANCH. SHA: $CI_COMMIT_SHA.
+    • Masked/protected CI/CD variables: reference by name in script env block
+      (e.g. SF_AUTH_URL_DEVQA) — set in GitLab UI, not in repo.
+
+  Azure Pipelines
+    • trigger.branches.include, pr: none (unless user wants PR builds), pool,
+      stages/jobs/steps, checkout: self fetchDepth: 0, NodeTool@0.
+    • Set dynamic job variable: echo '##vso[task.setvariable variable=SF_AUTH_URL]...'
+    • Macros: $(VariableName), env: on tasks to pass secrets into scripts.
+
+  Bitbucket Pipelines
+    • bitbucket-pipelines.yml: branches: <name>: step(s).
+    • clone: depth: full (or maximum) for delta history.
+    • Branch: $BITBUCKET_BRANCH. Commit: $BITBUCKET_COMMIT.
+    • Repository variables / secured variables: named in definitions, passed via
+      export or env in script.
+
+  Other (Jenkins, CircleCI, TeamCity, etc.)
+    • Reuse the same bash from SHARED PIPELINE LOGIC inside their native step
+      syntax; map branch and secrets using that product’s env/parameter model.
+
+SHARED PIPELINE LOGIC (bash — embed inside the platform’s script/run blocks)
+
+  Install:
+    npm install -g @salesforce/cli
+    echo y | sf plugins install sfdx-git-delta
+
+  Auth (after SF_AUTH_URL is set for this job):
+    echo "$SF_AUTH_URL" > authfile.txt
+    sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+
+  Delta + deploy (adapt to platform SHA: e.g. GITHUB_SHA, CI_COMMIT_SHA,
+    Build.SourceVersion, BITBUCKET_COMMIT — parent commit via ~1 or documented API):
+    TARGET_COMMIT=$(git rev-parse "<parent-of-build-sha>")
+    SOURCE_COMMIT=$(git rev-parse HEAD)
+    mkdir -p delta
+    sf sgd source delta --to "$SOURCE_COMMIT" --from "$TARGET_COMMIT" \
+      --output-dir delta/ --source-dir force-app/main/default --generate-delta
+    # then cat package.xml / destructiveChanges.xml for logs;
+    # if destructiveChanges.xml: sf project deploy start ... --post-destructive-changes
+    # elif package.xml: sf project deploy start ... --manifest delta/package/package.xml
+    # else: echo "No changes to deploy."
+
+CONTENT RULES
+  • Never commit or print real SFDX URLs; only variable/secret names in YAML.
+  • Keep step order aligned with references: checkout (full history) → Node →
+    branch→auth URL selection → optional debug print (masked) → CLI+SGD install →
+    login → delta → deploy.
+  • Use the platform’s native names for “secrets” (GitHub secrets, GitLab
+    masked variables, Azure secret/variable groups, Bitbucket secured variables).
+
+================================================================================
+REFERENCE A — Azure Pipelines (dummy; mirror layout for Azure output)
+================================================================================
+
+trigger:
+  branches:
+    include:
+      - Devqa
+      - qa
+      - uat
+      - master
+
+pr: none
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+stages:
+- stage: Deploy
+  jobs:
+  - job: DeployToSalesforce
+    steps:
+    - checkout: self
+      fetchDepth: 0
+      displayName: 'Checkout source code with full history'
+
+    - task: NodeTool@0
+      inputs:
+        versionSpec: '18.x'
+      displayName: 'Install Node.js'
+
+    - script: |
+        SOURCE_BRANCH="$(Build.SourceBranch)"
+        TARGET_BRANCH="$(Build.SourceBranchName)"
+        SOURCE_BRANCH_NAME=${SOURCE_BRANCH#refs/heads/}
+        TARGET_BRANCH_NAME=${TARGET_BRANCH#refs/heads/}
+        case "$TARGET_BRANCH_NAME" in
+          "Devqa")
+            echo "##vso[task.setvariable variable=SF_AUTH_URL]$(SF_AUTH_URL_DEVQA)"
+            ;;
+          "qa")
+            echo "##vso[task.setvariable variable=SF_AUTH_URL]$(SF_AUTH_URL_QA)"
+            ;;
+          "uat")
+            echo "##vso[task.setvariable variable=SF_AUTH_URL]$(SF_AUTH_URL_UAT)"
+            ;;
+          "master")
+            echo "##vso[task.setvariable variable=SF_AUTH_URL]$(SF_AUTH_URL_PROD)"
+            ;;
+          *)
+            echo "No matching environment for branch: $TARGET_BRANCH_NAME"
+            exit 1
+            ;;
+        esac
+      displayName: 'Determine and Set SF_AUTH_URL'
+      env:
+        SF_AUTH_URL_DEVQA: $(SF_AUTH_URL_DEVQA)
+        SF_AUTH_URL_QA: $(SF_AUTH_URL_QA)
+        SF_AUTH_URL_UAT: $(SF_AUTH_URL_UAT)
+        SF_AUTH_URL_PROD: $(SF_AUTH_URL_PROD)
+
+    - script: |
+        npm install -g @salesforce/cli
+        echo y | sf plugins install sfdx-git-delta
+      displayName: 'Install Salesforce CLI and SGD Plugin'
+
+    - script: |
+        echo "$(SF_AUTH_URL)" > authfile.txt
+        sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+      displayName: 'Authenticate to Salesforce'
+      env:
+        SF_AUTH_URL: $(SF_AUTH_URL)
+
+    - script: |
+        TARGET_COMMIT=$(git rev-parse "$(Build.SourceVersion)~1")
+        SOURCE_COMMIT=$(git rev-parse HEAD)
+        if [ -z "$TARGET_COMMIT" ]; then
+          TARGET_COMMIT=$(git rev-parse HEAD^)
+        fi
+        mkdir -p delta
+        sf sgd source delta --to "$SOURCE_COMMIT" --from "$TARGET_COMMIT" \
+          --output-dir delta/ --source-dir force-app/main/default --generate-delta
+        if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+          sf project deploy start --ignore-conflicts \
+            --manifest "delta/package/package.xml" \
+            --post-destructive-changes "delta/destructiveChanges/destructiveChanges.xml" \
+            --target-org sf-org
+        elif [ -f "delta/package/package.xml" ]; then
+          sf project deploy start --ignore-conflicts \
+            --manifest "delta/package/package.xml" --target-org sf-org
+        else
+          echo "No changes to deploy."
+        fi
+      displayName: 'Deploy changes to Salesforce'
+      env:
+        SF_AUTH_URL: $(SF_AUTH_URL)
+
+================================================================================
+REFERENCE B — GitHub Actions (dummy; mirror for GitHub output)
+================================================================================
+
+name: Salesforce delta deploy
+
+on:
+  push:
+    branches:
+      - Devqa
+      - qa
+      - uat
+      - master
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Set SF_AUTH_URL from branch
+        shell: bash
+        env:
+          SF_AUTH_URL_DEVQA: ${{ secrets.SF_AUTH_URL_DEVQA }}
+          SF_AUTH_URL_QA: ${{ secrets.SF_AUTH_URL_QA }}
+          SF_AUTH_URL_UAT: ${{ secrets.SF_AUTH_URL_UAT }}
+          SF_AUTH_URL_PROD: ${{ secrets.SF_AUTH_URL_PROD }}
+        run: |
+          case "${GITHUB_REF_NAME}" in
+            Devqa)  echo "SF_AUTH_URL=$SF_AUTH_URL_DEVQA" >> "$GITHUB_ENV" ;;
+            qa)     echo "SF_AUTH_URL=$SF_AUTH_URL_QA" >> "$GITHUB_ENV" ;;
+            uat)    echo "SF_AUTH_URL=$SF_AUTH_URL_UAT" >> "$GITHUB_ENV" ;;
+            master) echo "SF_AUTH_URL=$SF_AUTH_URL_PROD" >> "$GITHUB_ENV" ;;
+            *) echo "Unsupported branch: ${GITHUB_REF_NAME}"; exit 1 ;;
+          esac
+
+      - name: Install Salesforce CLI and SGD
+        run: |
+          npm install -g @salesforce/cli
+          echo y | sf plugins install sfdx-git-delta
+
+      - name: Authenticate to Salesforce
+        env:
+          SF_AUTH_URL: ${{ env.SF_AUTH_URL }}
+        run: |
+          printf '%s\n' "$SF_AUTH_URL" > authfile.txt
+          sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+
+      - name: Delta and deploy
+        env:
+          SF_AUTH_URL: ${{ env.SF_AUTH_URL }}
+        run: |
+          TARGET_COMMIT=$(git rev-parse "${GITHUB_SHA}~1")
+          SOURCE_COMMIT=$(git rev-parse HEAD)
+          mkdir -p delta
+          sf sgd source delta --to "$SOURCE_COMMIT" --from "$TARGET_COMMIT" \
+            --output-dir delta/ --source-dir force-app/main/default --generate-delta
+          if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+            sf project deploy start --ignore-conflicts \
+              --manifest "delta/package/package.xml" \
+              --post-destructive-changes "delta/destructiveChanges/destructiveChanges.xml" \
+              --target-org sf-org
+          elif [ -f "delta/package/package.xml" ]; then
+            sf project deploy start --ignore-conflicts \
+              --manifest "delta/package/package.xml" --target-org sf-org
+          else
+            echo "No changes to deploy."
+          fi
+
+================================================================================
+REFERENCE C — GitLab CI/CD (dummy; mirror for GitLab output)
+================================================================================
+
+stages:
+  - deploy
+
+variables:
+  GIT_DEPTH: "0"
+
+deploy_salesforce:
+  stage: deploy
+  image: ubuntu:22.04
+  rules:
+    - if: $CI_COMMIT_BRANCH == "Devqa"
+    - if: $CI_COMMIT_BRANCH == "qa"
+    - if: $CI_COMMIT_BRANCH == "uat"
+    - if: $CI_COMMIT_BRANCH == "master"
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git curl ca-certificates
+  script:
+    - |
+      case "$CI_COMMIT_BRANCH" in
+        Devqa) export SF_AUTH_URL="$SF_AUTH_URL_DEVQA" ;;
+        qa)    export SF_AUTH_URL="$SF_AUTH_URL_QA" ;;
+        uat)   export SF_AUTH_URL="$SF_AUTH_URL_UAT" ;;
+        master) export SF_AUTH_URL="$SF_AUTH_URL_PROD" ;;
+        *) echo "Unsupported branch"; exit 1 ;;
+      esac
+    - npm install -g @salesforce/cli
+    - echo y | sf plugins install sfdx-git-delta
+    - printf '%s\n' "$SF_AUTH_URL" > authfile.txt
+    - sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+    - |
+      TARGET_COMMIT=$(git rev-parse "${CI_COMMIT_SHA}~1")
+      SOURCE_COMMIT=$(git rev-parse HEAD)
+      mkdir -p delta
+      sf sgd source delta --to "$SOURCE_COMMIT" --from "$TARGET_COMMIT" \
+        --output-dir delta/ --source-dir force-app/main/default --generate-delta
+      if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+        sf project deploy start --ignore-conflicts \
+          --manifest "delta/package/package.xml" \
+          --post-destructive-changes "delta/destructiveChanges/destructiveChanges.xml" \
+          --target-org sf-org
+      elif [ -f "delta/package/package.xml" ]; then
+        sf project deploy start --ignore-conflicts \
+          --manifest "delta/package/package.xml" --target-org sf-org
+      else
+        echo "No changes to deploy."
+      fi
+
+  # SF_AUTH_URL_* must be defined as masked CI/CD variables in GitLab project settings.
+
+================================================================================
+REFERENCE D — Bitbucket Pipelines (dummy; mirror for Bitbucket output)
+================================================================================
+
+image: atlassian/default-image:3
+
+definitions:
+  steps:
+    - step: &deploy
+        name: Deploy to Salesforce
+        clone:
+          depth: full
+        script:
+          - apt-get update -qq && apt-get install -y -qq git curl ca-certificates
+          - |
+            case "$BITBUCKET_BRANCH" in
+              Devqa) export SF_AUTH_URL="$SF_AUTH_URL_DEVQA" ;;
+              qa)    export SF_AUTH_URL="$SF_AUTH_URL_QA" ;;
+              uat)   export SF_AUTH_URL="$SF_AUTH_URL_UAT" ;;
+              master) export SF_AUTH_URL="$SF_AUTH_URL_PROD" ;;
+              *) echo "Unsupported branch"; exit 1 ;;
+            esac
+          - npm install -g @salesforce/cli
+          - echo y | sf plugins install sfdx-git-delta
+          - printf '%s\n' "$SF_AUTH_URL" > authfile.txt
+          - sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+          - |
+            TARGET_COMMIT=$(git rev-parse "${BITBUCKET_COMMIT}~1")
+            SOURCE_COMMIT=$(git rev-parse HEAD)
+            mkdir -p delta
+            sf sgd source delta --to "$SOURCE_COMMIT" --from "$TARGET_COMMIT" \
+              --output-dir delta/ --source-dir force-app/main/default --generate-delta
+            if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+              sf project deploy start --ignore-conflicts \
+                --manifest "delta/package/package.xml" \
+                --post-destructive-changes "delta/destructiveChanges/destructiveChanges.xml" \
+                --target-org sf-org
+            elif [ -f "delta/package/package.xml" ]; then
+              sf project deploy start --ignore-conflicts \
+                --manifest "delta/package/package.xml" --target-org sf-org
+            else
+              echo "No changes to deploy."
+            fi
+
+pipelines:
+  branches:
+    Devqa:
+      - step: *deploy
+    qa:
+      - step: *deploy
+    uat:
+      - step: *deploy
+    master:
+      - step: *deploy
+
+AFTER WRITING
+  • Give the relative path to the file you created.
+  • Tell the user where to configure secrets/variables for THAT platform only.
+  • Never output real SFDX URLs.
+
+END OF PROMPT — paste from “You are helping…” through here.
+================================================================================
