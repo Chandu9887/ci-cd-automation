@@ -1,0 +1,585 @@
+================================================================================
+COMMON AGENT PROMPT — Salesforce PR validation (all major DevOps platforms)
+================================================================================
+Copy everything below the dashed line into a new chat.
+
+The user names ONE platform. You generate ONE pipeline file that matches that
+platform’s syntax AND the same logical flow as the SHARED PR VALIDATION LOGIC
+section. Supported platforms: **GitHub Actions**, **GitLab CI/CD**, **Azure
+Pipelines**, **Bitbucket Pipelines**, and **Other** (Jenkins, CircleCI, TeamCity,
+Buildkite, etc.). Use the REFERENCE letter that matches the chosen platform only
+(do not mix Azure keys into GitHub YAML or vice versa). Never hardcode real
+SFDX auth URLs.
+
+--------------------------------------------------------------------------------
+You are helping set up Salesforce **pull request validation** (check-only) in
+THIS workspace — **no deployment**, only `sf project deploy validate` against
+the org that matches the **merge target** branch.
+
+GOAL (same behavior on every platform)
+  • **No push deploy from this file**: PR/MR-only automation only — e.g. Azure
+    `trigger: none` + `pr:`; GitHub `on: pull_request`; GitLab merge request
+    pipelines; Bitbucket `pull-requests:`; Jenkins multibranch / `changeRequest()`
+    or SCM PR triggers; CircleCI/TeamCity/Buildkite filters that run only on PR
+    builds (per that product’s docs).
+  • PR-only runs on agreed **target** branches (branches the PR merges *into*),
+    e.g. Devqa, qa, uat, master.
+  • Full git history for delta: checkout / clone with full depth (fetch-depth: 0,
+    GIT_DEPTH: "0", or clone: depth: full — per platform). Azure: often
+    `persistCredentials: true` on checkout when scripts need git credentials.
+  • Node.js (e.g. 18.x) then: `npm install -g @salesforce/cli` and
+    `echo y | sf plugins install sfdx-git-delta`
+  • Pick the SFDX auth URL from the **PR target** (base) branch name — **not**
+    the source/feature branch — then write it to a file and run:
+      `sf org login sfdx-url --sfdx-url-file authfile.txt --alias <alias> --set-default`
+  • Delta: `sf sgd source delta --to <pr_head_sha> --from <base_commit>`
+    `--output-dir delta/ --source-dir <user path>` `--generate-delta`
+  • **Validate** (not deploy): use `sf project deploy validate` with the delta
+    manifest; pass `--post-destructive-changes` **only if**
+    `delta/destructiveChanges/destructiveChanges.xml` exists; use `--ignore-warnings`
+    if the user wants that behavior.
+  • If **neither** `delta/package/package.xml` **nor**
+    `delta/destructiveChanges/destructiveChanges.xml` exists after SGD, **fail
+    the job** (exit 1) — empty PR validation should not pass silently.
+
+INTERACTION (REQUIRED FIRST)
+  Short numbered questions; do not guess secrets.
+
+  0) Which platform? GitHub Actions | GitLab CI/CD | Azure Pipelines |
+     Bitbucket Pipelines | Other. If **Other**, which product (Jenkins, CircleCI,
+     TeamCity, Buildkite, …)? Emit **that** product’s native format (REFERENCE E
+     is the Jenkins-shaped dummy; for CircleCI/TeamCity/Buildkite, mirror the same
+     bash in their workflow/job syntax).
+
+  1) Output path (suggest defaults):
+       GitHub:    .github/workflows/<name>.yml
+       GitLab:    .gitlab-ci.yml (or .gitlab-ci/<name>.yml if they use includes)
+       Azure:     azure-pipelines-pr.yml (or path they want)
+       Bitbucket: bitbucket-pipelines.yml (pull-requests section)
+       Jenkins:   Jenkinsfile (or shared library call site they specify)
+       CircleCI:  .circleci/config.yml
+       TeamCity:  Kotlin DSL / XML project settings path they specify
+       Buildkite: .buildkite/<name>.yml (or pipeline they specify)
+       Other:     whatever single file their tool expects
+
+  2) **Target** branch list for PRs (merge into), e.g. Devqa, qa, uat, master
+  3) Per-branch secret/variable NAMES for SFDX auth URLs mapped by **target**
+     branch name (same pattern as deploy prompts).
+  4) Runner/image (default ubuntu-latest where applicable).
+  5) Node version (default 18.x)
+  6) sgd `--source-dir` (default force-app/main/default)
+  7) Org alias (default sf-org)
+  8) **Delta base commit** preference (explain tradeoffs; default below):
+       • **Default (simple)**: `--to` = PR head SHA / `HEAD`, `--from` = parent
+         of head on the PR branch (`git rev-parse HEAD^` or `HEAD~1`) — matches
+         “last commit vs previous commit” style pipelines.
+       • **Alternative (accurate vs target)**: `--from` = merge-base of PR head
+         and target branch (closer to “files changed in this PR vs target”).
+     Implement exactly what the user chooses; document variables used.
+
+  9) Extras: path filters, concurrency, required checks name, job display names
+
+FILESYSTEM RULES
+  • Create parent directories as needed.
+  • Output file = valid YAML only (no markdown code fences inside the file).
+  • One optional top YAML comment: purpose + platform + relative path.
+
+PLATFORM SYNTAX (use exactly one platform’s rules in the file you write)
+
+  GitHub Actions
+    • `on: pull_request:` with `branches: [Devqa, qa, ...]` (these are **base**
+      / target branch names — PRs merging into those branches).
+    • **Target** branch name: `github.base_ref` or `GITHUB_BASE_REF` (short name,
+      e.g. `qa`). **Head** SHA: prefer `github.event.pull_request.head.sha`; set
+      `actions/checkout` with `ref: ${{ github.event.pull_request.head.sha }}` and
+      `fetch-depth: 0` so delta matches the PR tip (avoid relying on the merge
+      commit SHA unless the user explicitly wants that).
+    • Secrets: `${{ secrets.NAME }}` in `env:`; never echo URL values.
+    • Fork PRs: `pull_request` from forks may need `pull_request_target` vs
+      `pull_request` tradeoff and token permissions — follow GitHub security
+      guidance; do not weaken org access unless the user explicitly requests it.
+
+  GitLab CI/CD
+    • Rules: `if: '$CI_PIPELINE_SOURCE == "merge_request_event"'` plus branch
+      rules on `$CI_MERGE_REQUEST_TARGET_BRANCH_NAME` (target of the MR).
+    • Variables: `GIT_DEPTH: "0"` (or fetch strategy with full history per GitLab
+      version the user targets).
+    • Head SHA: `$CI_COMMIT_SHA` on MR pipelines; target branch:
+      `$CI_MERGE_REQUEST_TARGET_BRANCH_NAME`.
+
+  Azure Pipelines
+    • `trigger: none`; `pr: branches: include: [...]` (and `exclude: ['*']` if
+      they use that pattern to limit to listed targets only).
+    • PR macros: `$(System.PullRequest.SourceBranch)`, `$(System.PullRequest.TargetBranch)`,
+      `$(Build.SourceVersion)` — these expand in the **YAML/script text** before
+      bash runs; do not confuse with bash `$(...)`.
+    • **Auth mapping**: use **target** branch short name (strip `refs/heads/`)
+      in the `case` statement, same secret names as deploy (DEVQA/QA/UAT/PROD).
+    • `checkout: self` with `fetchDepth: 0`; add `persistCredentials: true` if
+      the chosen delta strategy needs it.
+    • Dynamic variable: `echo '##vso[task.setvariable variable=SF_AUTH_URL]...'`
+
+  Bitbucket Pipelines
+    • `pull-requests:` (optionally keyed by source branch pattern); destination
+      branch for auth mapping: `$BITBUCKET_PR_DESTINATION_BRANCH`.
+    • Commit at pipeline tip: `$BITBUCKET_COMMIT`; `clone: depth: full` (or max)
+      for delta history.
+
+  Other (Jenkins, CircleCI, TeamCity, Buildkite, etc.)
+    • Reuse the same bash from SHARED PR VALIDATION LOGIC inside that product’s
+      native step syntax (`sh`, `run`, Command Line build step, etc.).
+    • Map **target** (base) branch and **head** SHA from that product’s PR/MR
+      environment — examples (names vary by plugin/setup; confirm with user):
+        Jenkins (multibranch / GitHub Branch Source): `CHANGE_TARGET` (base),
+          `CHANGE_BRANCH` (source), `GIT_COMMIT` (often PR head)
+        CircleCI: branch / pipeline values for PR workflows (see their docs for
+          the user’s VCS; often `CIRCLE_BRANCH` + API or `pipeline.git` context)
+        TeamCity: VCS-trigger parameters / `teamcity.build.branch` and feature
+          branch props — map to short target branch name for the `case` statement
+        Buildkite: `BUILDKITE_BRANCH`, pull request env vars if using PR plugin
+    • Ensure **full git history** for `sf sgd` (unshallow checkout, depth: 0,
+      or “clone full repo” option).
+    • Secrets: Jenkins credentials IDs / CircleCI contexts / TeamCity parameters
+      / Buildkite secrets — reference by **name only** in the generated file.
+
+SHARED PR VALIDATION LOGIC (bash — embed in script/run blocks)
+
+  Install:
+    npm install -g @salesforce/cli
+    echo y | sf plugins install sfdx-git-delta
+
+  Auth (after SF_AUTH_URL is set for **target** branch):
+    printf '%s\n' "$SF_AUTH_URL" > authfile.txt
+    sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+
+  Delta (example: head = current checkout SHA, base = previous commit — adjust
+  if user chose merge-base):
+
+    mkdir -p delta
+    sf sgd source delta --to "$PR_HEAD_SHA" --from "$DELTA_BASE_SHA" \
+      --output-dir delta/ --source-dir force-app/main/default --generate-delta
+
+  Gate (fail if SGD produced nothing meaningful):
+
+    if [ ! -f "delta/package/package.xml" ] && [ ! -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+      echo "No changes detected by sfdx-git-delta. Failing validation."
+      exit 1
+    fi
+
+  Validate (conditional destructive flag):
+
+    if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+      sf project deploy validate \
+        --manifest delta/package/package.xml \
+        --post-destructive-changes delta/destructiveChanges/destructiveChanges.xml \
+        --target-org sf-org \
+        --ignore-warnings
+    else
+      sf project deploy validate \
+        --manifest delta/package/package.xml \
+        --target-org sf-org \
+        --ignore-warnings
+    fi
+
+  Logging: cat package.xml / destructiveChanges.xml for CI logs (no secrets).
+
+CONTENT RULES
+  • Never commit or print real SFDX URLs; only variable/secret names in YAML.
+  • Order: checkout (full history) → Node → **target-branch** → SF_AUTH_URL →
+    optional masked debug → CLI+SGD → login → compute SHAs → delta → gate →
+    validate.
+  • Do **not** reference undefined pipeline variables (e.g. typos like a bare
+    `targetBranch` macro unless defined in the YAML). Use platform-documented
+    PR/build SHA variables.
+  • If `package.xml` is missing but `destructiveChanges.xml` exists, align with
+    Salesforce CLI requirements (document or add a guard step).
+  • **Parity across platforms**: the written file must implement the same GOAL
+    bullets as the other platforms (PR-only, target-branch auth, full history,
+    SGD delta, fail on empty delta, `sf project deploy validate` only).
+
+REFERENCE MAP (emit only the letter matching question 0)
+  A — Azure Pipelines    B — GitHub Actions    C — GitLab CI/CD
+  D — Bitbucket Pipelines    E — Other (Jenkins / CircleCI / TeamCity / Buildkite)
+
+================================================================================
+REFERENCE A — Azure Pipelines PR validation (dummy; mirror for Azure output)
+================================================================================
+
+trigger: none
+
+pr:
+  branches:
+    exclude:
+      - '*'
+    include:
+      - Devqa
+      - qa
+      - uat
+      - master
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+jobs:
+- job: PR_Validation
+  displayName: 'Salesforce PR Validation'
+  steps:
+    - checkout: self
+      fetchDepth: 0
+      persistCredentials: true
+
+    - task: NodeTool@0
+      inputs:
+        versionSpec: '18.x'
+      displayName: 'Install Node.js 18.x'
+
+    - script: |
+        echo "Source Branch: $(System.PullRequest.SourceBranch)"
+        echo "Target Branch: $(System.PullRequest.TargetBranch)"
+
+        SOURCE_BRANCH="$(System.PullRequest.SourceBranch)"
+        TARGET_BRANCH="$(System.PullRequest.TargetBranch)"
+
+        SOURCE_BRANCH_NAME=${SOURCE_BRANCH#refs/heads/}
+        TARGET_BRANCH_NAME=${TARGET_BRANCH#refs/heads/}
+
+        echo "Source Branch Name: $SOURCE_BRANCH_NAME"
+        echo "Target Branch Name: $TARGET_BRANCH_NAME"
+
+        case "$TARGET_BRANCH_NAME" in
+          "Devqa")
+            echo "##vso[task.setvariable variable=SF_AUTH_URL]$(SF_AUTH_URL_DEVQA)"
+            ;;
+          "qa")
+            echo "##vso[task.setvariable variable=SF_AUTH_URL]$(SF_AUTH_URL_QA)"
+            ;;
+          "uat")
+            echo "##vso[task.setvariable variable=SF_AUTH_URL]$(SF_AUTH_URL_UAT)"
+            ;;
+          "master")
+            echo "##vso[task.setvariable variable=SF_AUTH_URL]$(SF_AUTH_URL_PROD)"
+            ;;
+          *)
+            echo "No matching environment for target branch: $TARGET_BRANCH_NAME"
+            exit 1
+            ;;
+        esac
+      displayName: 'Set SF_AUTH_URL from PR target branch'
+      env:
+        SF_AUTH_URL_DEVQA: $(SF_AUTH_URL_DEVQA)
+        SF_AUTH_URL_QA: $(SF_AUTH_URL_QA)
+        SF_AUTH_URL_UAT: $(SF_AUTH_URL_UAT)
+        SF_AUTH_URL_PROD: $(SF_AUTH_URL_PROD)
+
+    - script: |
+        npm install -g @salesforce/cli
+        echo y | sf plugins install sfdx-git-delta
+      displayName: 'Install Salesforce CLI and SGD Plugin'
+
+    - script: |
+        printf '%s\n' "$(SF_AUTH_URL)" > authfile.txt
+        sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+      displayName: 'Authenticate to Salesforce'
+      env:
+        SF_AUTH_URL: $(SF_AUTH_URL)
+
+    - script: |
+        PREV_COMMIT=$(git rev-parse HEAD^)
+        echo "##vso[task.setvariable variable=PreviousCommit]$PREV_COMMIT"
+      displayName: 'Determine previous commit (delta base)'
+
+    - script: |
+        mkdir -p delta
+        sf sgd source delta --to "$(Build.SourceVersion)" --from "$(PreviousCommit)" \
+          --output-dir delta/ --source-dir force-app/main/default --generate-delta
+      displayName: 'Generate delta changes'
+
+    - script: |
+        if [ -f "delta/package/package.xml" ]; then
+          echo "package.xml:"; cat "delta/package/package.xml"
+        else
+          echo "package.xml does not exist."
+        fi
+        if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+          echo "destructiveChanges.xml:"; cat "delta/destructiveChanges/destructiveChanges.xml"
+        else
+          echo "destructiveChanges.xml does not exist."
+        fi
+        if [ ! -f "delta/package/package.xml" ] && [ ! -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+          echo "No changes detected by sfdx-git-delta. Failing the validation."
+          exit 1
+        fi
+      displayName: 'Inspect delta output; fail if empty'
+
+    - script: |
+        if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+          sf project deploy validate \
+            --manifest delta/package/package.xml \
+            --post-destructive-changes delta/destructiveChanges/destructiveChanges.xml \
+            --target-org sf-org \
+            --ignore-warnings
+        else
+          sf project deploy validate \
+            --manifest delta/package/package.xml \
+            --target-org sf-org \
+            --ignore-warnings
+        fi
+      displayName: 'Validate deployment (no deploy)'
+      env:
+        SF_AUTH_URL: $(SF_AUTH_URL)
+
+================================================================================
+REFERENCE B — GitHub Actions PR validation (dummy; mirror for GitHub output)
+================================================================================
+
+name: Salesforce PR validation
+
+on:
+  pull_request:
+    branches:
+      - Devqa
+      - qa
+      - uat
+      - master
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Set SF_AUTH_URL from base branch
+        shell: bash
+        env:
+          SF_AUTH_URL_DEVQA: ${{ secrets.SF_AUTH_URL_DEVQA }}
+          SF_AUTH_URL_QA: ${{ secrets.SF_AUTH_URL_QA }}
+          SF_AUTH_URL_UAT: ${{ secrets.SF_AUTH_URL_UAT }}
+          SF_AUTH_URL_PROD: ${{ secrets.SF_AUTH_URL_PROD }}
+        run: |
+          case "${GITHUB_BASE_REF}" in
+            Devqa)  echo "SF_AUTH_URL=$SF_AUTH_URL_DEVQA" >> "$GITHUB_ENV" ;;
+            qa)     echo "SF_AUTH_URL=$SF_AUTH_URL_QA" >> "$GITHUB_ENV" ;;
+            uat)    echo "SF_AUTH_URL=$SF_AUTH_URL_UAT" >> "$GITHUB_ENV" ;;
+            master) echo "SF_AUTH_URL=$SF_AUTH_URL_PROD" >> "$GITHUB_ENV" ;;
+            *) echo "Unsupported PR base branch: ${GITHUB_BASE_REF}"; exit 1 ;;
+          esac
+
+      - name: Install Salesforce CLI and SGD
+        run: |
+          npm install -g @salesforce/cli
+          echo y | sf plugins install sfdx-git-delta
+
+      - name: Authenticate to Salesforce
+        env:
+          SF_AUTH_URL: ${{ env.SF_AUTH_URL }}
+        run: |
+          printf '%s\n' "$SF_AUTH_URL" > authfile.txt
+          sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+
+      - name: Delta and validate
+        env:
+          SF_AUTH_URL: ${{ env.SF_AUTH_URL }}
+        run: |
+          DELTA_BASE_SHA=$(git rev-parse HEAD^)
+          PR_HEAD_SHA=$(git rev-parse HEAD)
+          mkdir -p delta
+          sf sgd source delta --to "$PR_HEAD_SHA" --from "$DELTA_BASE_SHA" \
+            --output-dir delta/ --source-dir force-app/main/default --generate-delta
+          if [ ! -f "delta/package/package.xml" ] && [ ! -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+            echo "No changes detected by sfdx-git-delta. Failing validation."; exit 1
+          fi
+          if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+            sf project deploy validate \
+              --manifest delta/package/package.xml \
+              --post-destructive-changes delta/destructiveChanges/destructiveChanges.xml \
+              --target-org sf-org --ignore-warnings
+          else
+            sf project deploy validate \
+              --manifest delta/package/package.xml \
+              --target-org sf-org --ignore-warnings
+          fi
+
+================================================================================
+REFERENCE C — GitLab merge request validation (dummy; mirror for GitLab output)
+================================================================================
+
+stages:
+  - validate
+
+variables:
+  GIT_DEPTH: "0"
+
+validate_salesforce_mr:
+  stage: validate
+  image: ubuntu:22.04
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "Devqa"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "qa"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "uat"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "master"'
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git curl ca-certificates
+  script:
+    - |
+      case "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" in
+        Devqa)  export SF_AUTH_URL="$SF_AUTH_URL_DEVQA" ;;
+        qa)     export SF_AUTH_URL="$SF_AUTH_URL_QA" ;;
+        uat)    export SF_AUTH_URL="$SF_AUTH_URL_UAT" ;;
+        master) export SF_AUTH_URL="$SF_AUTH_URL_PROD" ;;
+        *) echo "Unsupported target branch"; exit 1 ;;
+      esac
+    - npm install -g @salesforce/cli
+    - echo y | sf plugins install sfdx-git-delta
+    - printf '%s\n' "$SF_AUTH_URL" > authfile.txt
+    - sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+    - |
+      DELTA_BASE_SHA=$(git rev-parse HEAD^)
+      PR_HEAD_SHA=$(git rev-parse HEAD)
+      mkdir -p delta
+      sf sgd source delta --to "$PR_HEAD_SHA" --from "$DELTA_BASE_SHA" \
+        --output-dir delta/ --source-dir force-app/main/default --generate-delta
+      if [ ! -f "delta/package/package.xml" ] && [ ! -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+        echo "No changes detected by sfdx-git-delta. Failing validation."; exit 1
+      fi
+      if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+        sf project deploy validate \
+          --manifest delta/package/package.xml \
+          --post-destructive-changes delta/destructiveChanges/destructiveChanges.xml \
+          --target-org sf-org --ignore-warnings
+      else
+        sf project deploy validate \
+          --manifest delta/package/package.xml \
+          --target-org sf-org --ignore-warnings
+      fi
+
+================================================================================
+REFERENCE D — Bitbucket pull request validation (dummy; mirror for Bitbucket)
+================================================================================
+
+image: atlassian/default-image:3
+
+definitions:
+  steps:
+    - step: &validate_pr
+        name: Validate Salesforce PR
+        clone:
+          depth: full
+        script:
+          - apt-get update -qq && apt-get install -y -qq git curl ca-certificates
+          - |
+            case "$BITBUCKET_PR_DESTINATION_BRANCH" in
+              Devqa)  export SF_AUTH_URL="$SF_AUTH_URL_DEVQA" ;;
+              qa)     export SF_AUTH_URL="$SF_AUTH_URL_QA" ;;
+              uat)    export SF_AUTH_URL="$SF_AUTH_URL_UAT" ;;
+              master) export SF_AUTH_URL="$SF_AUTH_URL_PROD" ;;
+              *) echo "Unsupported destination branch"; exit 1 ;;
+            esac
+          - npm install -g @salesforce/cli
+          - echo y | sf plugins install sfdx-git-delta
+          - printf '%s\n' "$SF_AUTH_URL" > authfile.txt
+          - sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+          - |
+            DELTA_BASE_SHA=$(git rev-parse HEAD^)
+            PR_HEAD_SHA=$(git rev-parse HEAD)
+            mkdir -p delta
+            sf sgd source delta --to "$PR_HEAD_SHA" --from "$DELTA_BASE_SHA" \
+              --output-dir delta/ --source-dir force-app/main/default --generate-delta
+            if [ ! -f "delta/package/package.xml" ] && [ ! -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+              echo "No changes detected by sfdx-git-delta. Failing validation."; exit 1
+            fi
+            if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+              sf project deploy validate \
+                --manifest delta/package/package.xml \
+                --post-destructive-changes delta/destructiveChanges/destructiveChanges.xml \
+                --target-org sf-org --ignore-warnings
+            else
+              sf project deploy validate \
+                --manifest delta/package/package.xml \
+                --target-org sf-org --ignore-warnings
+            fi
+
+pipelines:
+  pull-requests:
+    '**':
+      - step: *validate_pr
+
+# Narrow destination branches in Bitbucket UI or split definitions per branch
+# if you do not want all PRs to run this step.
+
+================================================================================
+REFERENCE E — Other: Jenkins (declarative) PR validation (dummy; mirror for
+  Jenkinsfile output — multibranch / GitHub Branch Source style)
+================================================================================
+
+// Triggering is configured in the multibranch job or SCM (not hardcoded here).
+// PR builds typically expose CHANGE_TARGET (base branch), CHANGE_BRANCH,
+// and GIT_COMMIT. Map CHANGE_TARGET in the case statement; use GIT_COMMIT as
+// PR_HEAD_SHA. Install git tooling on the agent if needed.
+
+pipeline {
+  agent any
+  stages {
+    stage('Salesforce PR validation') {
+      // Limit to PR builds in the multibranch source / when block the user prefers
+      // (e.g. when { changeRequest() } if that plugin is available, or CHANGE_ID).
+      steps {
+        // Bind Secret Text credentials to env SF_AUTH_URL_DEVQA, SF_AUTH_URL_QA,
+        // SF_AUTH_URL_UAT, SF_AUTH_URL_PROD (credential IDs chosen in Jenkins UI).
+        sh '''#!/usr/bin/env bash
+set -euo pipefail
+# Full history for SGD: ensure checkout is not shallow (configure SCM clone depth).
+case "${CHANGE_TARGET}" in
+  Devqa)  export SF_AUTH_URL="${SF_AUTH_URL_DEVQA}" ;;
+  qa)     export SF_AUTH_URL="${SF_AUTH_URL_QA}" ;;
+  uat)    export SF_AUTH_URL="${SF_AUTH_URL_UAT}" ;;
+  master) export SF_AUTH_URL="${SF_AUTH_URL_PROD}" ;;
+  *) echo "Unsupported PR target branch: ${CHANGE_TARGET}"; exit 1 ;;
+esac
+npm install -g @salesforce/cli
+echo y | sf plugins install sfdx-git-delta
+printf '%s\n' "${SF_AUTH_URL}" > authfile.txt
+sf org login sfdx-url --sfdx-url-file authfile.txt --alias sf-org --set-default
+DELTA_BASE_SHA=$(git rev-parse HEAD^)
+PR_HEAD_SHA=$(git rev-parse "${GIT_COMMIT}")
+mkdir -p delta
+sf sgd source delta --to "${PR_HEAD_SHA}" --from "${DELTA_BASE_SHA}" \
+  --output-dir delta/ --source-dir force-app/main/default --generate-delta
+if [ ! -f "delta/package/package.xml" ] && [ ! -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+  echo "No changes detected by sfdx-git-delta. Failing validation."; exit 1
+fi
+if [ -f "delta/destructiveChanges/destructiveChanges.xml" ]; then
+  sf project deploy validate \
+    --manifest delta/package/package.xml \
+    --post-destructive-changes delta/destructiveChanges/destructiveChanges.xml \
+    --target-org sf-org --ignore-warnings
+else
+  sf project deploy validate \
+    --manifest delta/package/package.xml \
+    --target-org sf-org --ignore-warnings
+fi
+'''
+      }
+    }
+  }
+}
+
+// For CircleCI / TeamCity / Buildkite: do not emit Groovy unless the user chose
+// Jenkins. Emit that product’s native YAML/config and embed the same bash block
+// as the `sh` script above, swapping env var names per their PR documentation.
+
+AFTER WRITING
+  • Give the relative path to the file you created.
+  • Tell the user where to configure secrets/variables for THAT platform only.
+  • Never output real SFDX URLs.
+  • Remind them: auth org is chosen by **PR target** branch; delta base strategy
+    affects which metadata is validated (question 8).
+
+END OF PROMPT — paste from “You are helping…” through here.
+================================================================================
